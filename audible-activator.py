@@ -10,6 +10,11 @@ import binascii
 import requests
 from getpass import getpass
 from selenium import webdriver
+from selenium.webdriver.chrome.service import Service as ChromeService
+from selenium.webdriver.firefox.service import Service as FirefoxService
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
 from optparse import OptionParser
 
 PY3 = sys.version_info[0] == 3
@@ -30,7 +35,8 @@ def fetch_activation_bytes(username, password, options):
     # Step 0
     opts = webdriver.ChromeOptions()
     opts.add_argument("user-agent=Mozilla/5.0 (Windows NT 6.1; WOW64; Trident/7.0; AS; rv:11.0) like Gecko")
-    opts.add_argument('--headless')
+    if not (os.getenv("DEBUG") or options.debug):
+        opts.add_argument('--headless')
     opts.add_argument('--no-sandbox')
     opts.add_argument('--disable-dev-shm-usage')
 
@@ -87,9 +93,8 @@ def fetch_activation_bytes(username, password, options):
         else:
             chromedriver_path = "./chromedriver"
 
-
-        driver = webdriver.Chrome(options=opts,
-                                  executable_path=chromedriver_path)
+        service = ChromeService(executable_path=chromedriver_path)
+        driver = webdriver.Chrome(service=service, options=opts)
 
     query_string = urlencode(payload)
     url = login_url + query_string
@@ -99,12 +104,23 @@ def fetch_activation_bytes(username, password, options):
         print("[!] Running in DEBUG mode. You will need to login in a semi-automatic way, wait for the login screen to show up ;)")
         time.sleep(32)
     else:
-        search_box = driver.find_element_by_id('ap_email')
-        search_box.send_keys(username)
-        search_box = driver.find_element_by_id('ap_password')
-        search_box.send_keys(password)
-        search_box.submit()
-        time.sleep(2)  # give the page some time to load
+        wait = WebDriverWait(driver, 10)
+        try:
+            # Wait for and find email field
+            email_field = wait.until(EC.presence_of_element_located((By.ID, 'ap_email')))
+            email_field.send_keys(username)
+
+            # Wait for and find password field
+            password_field = wait.until(EC.presence_of_element_located((By.ID, 'ap_password')))
+            password_field.send_keys(password)
+            password_field.submit()
+            time.sleep(2)  # give the page some time to load
+        except Exception as e:
+            print("[!] Unable to find login fields. The page structure may have changed.")
+            print("[!] Try running with -d flag for debug mode to login manually.")
+            print(f"[!] Error: {e}")
+            driver.quit()
+            sys.exit(1)
 
     # Apparently, automated logins get detected now. The user receives a
     # one-time password via email and is asked to type it into a textbox.
@@ -121,6 +137,14 @@ def fetch_activation_bytes(username, password, options):
     current_url = driver.current_url
     o = urlparse(current_url)
     data = dict(parse_qsl(o.query))
+
+    # Check if we got the playerToken
+    if "playerToken" not in data:
+        print("[!] Failed to get playerToken. You may need to login manually.")
+        print(f"[!] Current URL: {current_url}")
+        print(f"[!] Parsed data: {data}")
+        driver.quit()
+        sys.exit(1)
 
     # Step 2.5, switch User-Agent to "Audible Download Manager"
     headers = {
